@@ -1,0 +1,119 @@
+# mysh — A Lightweight Unix Shell
+
+A small interactive Unix shell written in C, built to explore how operating systems handle terminal I/O, process creation, and inter-process communication.
+
+## Features
+
+| Feature | Details |
+|---|---|
+| Raw terminal input | Character-by-character reading via `read()` — no buffered `scanf` |
+| Line editing | Backspace and DEL key support with correct cursor movement |
+| **Command history** | Up/Down arrow keys navigate up to 50 previous commands (circular buffer) |
+| Dynamic buffer | Input buffer starts at 128 bytes and grows automatically with `realloc` |
+| External programs | Any unrecognised command is run via `fork()` + `execvp()` |
+| Foreground execution | Parent blocks with `waitpid()` until the child exits |
+| Process diagnostics | PID info printed for each fork so you can observe the parent/child split |
+| Graceful errors | Bad commands and failed forks are reported without crashing the shell |
+
+## Built-in Commands
+
+```
+help               – list all built-in commands
+echo [args...]     – print arguments to stdout (whitespace-normalised)
+cd [dir]           – change working directory (defaults to $HOME)
+history            – print numbered command history
+prompt <text>      – change the prompt string (multi-word supported)
+exit               – quit mysh cleanly
+```
+
+## Building
+
+Requires GCC and a POSIX-compatible system (Linux or macOS).
+
+```bash
+make          # build → ./mysh
+make clean    # remove build artefacts
+```
+
+Or compile directly:
+
+```bash
+gcc mysh.c -o mysh
+```
+
+## Running
+
+```
+$ ./mysh
+mysh – type 'help' for available commands
+mysh> help
+mysh – available built-in commands:
+  help               show this message
+  echo [args...]     print arguments to stdout
+  cd <dir>           change working directory
+  history            list command history
+  prompt <text>      change the shell prompt
+  exit               quit mysh
+Any other input is treated as an external program.
+mysh> echo hello   world
+hello world
+mysh> cd /tmp
+mysh> pwd
+[parent pid=12345] forked child pid=12346
+[child  pid=12346] execvp: pwd
+/tmp
+[parent pid=12345] child 12346 exited
+mysh> prompt dev$
+dev$> history
+  1  echo hello   world
+  2  cd /tmp
+  3  pwd
+  4  prompt dev$
+  5  history
+dev$> exit
+```
+
+## How It Works
+
+### Terminal Raw Mode
+
+By default the terminal driver buffers input and only delivers it to your program on Enter. `mysh` disables this with `tcsetattr()`, entering *raw mode* so each keystroke is received immediately. The original terminal settings are restored on exit via `atexit()`.
+
+### Input Loop
+
+`read()` delivers one byte at a time. The input loop classifies each byte:
+
+- **Printable** → appended to the dynamic buffer, echoed to stdout
+- **Backspace / DEL** → last character removed, `"\b \b"` erases it on screen
+- **ESC `[` A/B** (arrow keys) → history navigation; other escape sequences are consumed and ignored to protect the buffer
+- **Ctrl-D** → clean exit
+- **Enter** → line is finalised
+
+### Command History
+
+History is stored in a fixed-size circular buffer (50 entries). Pressing **Up** saves any in-progress text and replaces the line with an older entry; pressing **Down** moves forward, restoring the saved text at the newest position. Consecutive duplicate entries are suppressed.
+
+### Fork / Exec
+
+For external commands `mysh` calls `fork()`. The child immediately calls `execvp()`, which replaces the child's program image with the requested executable. The parent calls `waitpid()` to block until the child exits, ensuring the prompt doesn't reappear while a command is still running. If `execvp()` fails (command not found, bad permissions, etc.) the child prints an error using `strerror(errno)` and exits with status 1.
+
+### Why `cd` Is a Built-in
+
+`cd` must run inside the shell process. If it ran in a child process, `chdir()` would only change that child's working directory — the shell's own directory would be unaffected. This is the same reason `cd` is a built-in in every real Unix shell.
+
+## Project Structure
+
+```
+mysh/
+├── mysh.c       – all source code (single-file project)
+├── Makefile
+└── README.md
+```
+
+## Possible Extensions
+
+- Pipe support (`cmd1 | cmd2`) using `pipe()` + `dup2()`
+- I/O redirection (`>`, `<`, `>>`)
+- Background jobs (`&`) with `SIGCHLD` handling
+- Tab completion
+- Persistent history saved to `~/.mysh_history`
